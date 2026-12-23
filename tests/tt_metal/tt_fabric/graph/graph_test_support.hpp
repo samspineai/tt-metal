@@ -29,7 +29,12 @@
 #include "tt_metal/fabric/axis_route_topology.hpp"
 #include "tt_metal/fabric/builder/router_wiring_rules.hpp"
 #include "tt_metal/fabric/erisc_datamover_builder.hpp"
+#include "tt_metal/fabric/graph/channel_allocator.hpp"
 #include "tt_metal/fabric/graph/channel_graph_lowering.hpp"
+#include "tt_metal/fabric/graph/channel_inventory.hpp"
+#include "tt_metal/fabric/graph/channel_layout.hpp"
+#include "tt_metal/fabric/graph/channel_placement.hpp"
+#include "tt_metal/fabric/graph/channel_targets.hpp"
 #include "tt_metal/fabric/graph/fabric_graph_inputs.hpp"
 #include "tt_metal/fabric/graph/fabric_wiring_rules.hpp"
 #include "tt_metal/fabric/graph/logical_graph_lowering.hpp"
@@ -407,6 +412,79 @@ inline bool mentions(const std::vector<std::string>& problems, std::string_view 
     return std::any_of(
         problems.begin(), problems.end(), [&](const std::string& p) { return p.find(text) != std::string::npos; });
 }
+
+// ---------------------------------------------------------------- channel inventory
+
+inline InventoryOptions inventory_options(const WiringOptions& w) {
+    return InventoryOptions{.vc2_forwards = w.vc_config.vc2_forwards};
+}
+
+inline ChannelKey key_named(const ChannelInventory& inv, const std::string& name) {
+    for (const auto& f : inv.channels) {
+        if (to_string(f.key) == name) {
+            return f.key;
+        }
+    }
+    ADD_FAILURE() << "no channel " << name;
+    return ChannelKey{};
+}
+
+// The inventory of a graph with a perimeter, where VC2 forwards over the domain
+inline ChannelInventory perimeter_inventory(const LogicalGraph& graph) {
+    return build_inventory(graph, InventoryOptions{.vc2_forwards = true});
+}
+
+// A router's receive relays, in key order
+inline std::vector<ChannelKey> receive_relays_on(const ChannelInventory& inv, const RouterKey& router) {
+    std::vector<ChannelKey> out;
+    for (const auto& f : inv.channels) {
+        if (f.key.router == router && f.key.role == ChannelRole::ReceiveRelay) {
+            out.push_back(f.key);
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- full-rate targets
+
+const RouterKey kSomeRouter{FabricNodeId(MeshId{0}, 5), PortDirection{RoutingDirection::E}, 0};
+
+constexpr TargetConditions kMeshTargets{.max_payload_bytes = 4352, .is_2d = true};
+
+constexpr TargetConditions targets_for(bool is_2d) { return {.max_payload_bytes = 4352, .is_2d = is_2d}; }
+
+// ---------------------------------------------------------------- placement and its validator
+
+inline RouterBudget budget_of(uint32_t slot_bytes, uint32_t slots, uint32_t base = 0x20000) {
+    return RouterBudget{.buffer_base = base, .buffer_end = base + slots * slot_bytes, .slot_bytes = slot_bytes};
+}
+
+const RouterBudget kSmallBudget = budget_of(4352, 81);
+
+inline std::map<RouterKey, PlacedRouter> place_all(
+    const ChannelInventory& inv, const RouterBudget& budget = kSmallBudget, bool is_2d = true) {
+    std::map<RouterKey, PlacedRouter> out;
+    for (const auto& [router, a] : allocate_routers(inv, depth_needs(inv, targets_for(is_2d)), budget.slots())) {
+        out.emplace(router, place(a, inv, budget));
+    }
+    return out;
+}
+
+inline std::vector<std::string> problems_of(
+    const PlacedRouter& layout, const RouterBudget& budget, const ChannelInventory& inv) {
+    return validate(layout, budget, inv, index_inventory(inv));
+}
+
+inline const PlacedChannel* placed(const PlacedRouter& layout, const std::string& name) {
+    for (const auto& p : layout.channels) {
+        if (to_string(p.key) == name) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+const RouterKey kRelayOwner{FabricNodeId(MeshId{0}, 0), PortDirection{RoutingDirection::N}, 0};
 
 inline WiringOptions routed(WiringOptions options) {
     options.only_turns_routes_take = true;
