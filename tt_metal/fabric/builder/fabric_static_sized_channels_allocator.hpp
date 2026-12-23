@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <unordered_map>
@@ -201,12 +202,21 @@ private:
         receiver_channels_base_address = {};
 };
 
-// The link peer's receivers as named CT args (no sender entries).
-void emit_peer_receiver_allocations_ct_args(
-    std::unordered_map<std::string, uint32_t>& named_args,
+// By VC, the link peer's receiver that this router's senders write into; none on a VC without senders.
+using PeerReceiversBySenderVc = std::array<std::optional<RouterChannelLayout::Channel>, builder_config::MAX_NUM_VCS>;
+
+// Those receivers from the peer's published layout; fails unless the peer has exactly one of each VC with senders. An
+// inter-domain router writes every VC into the peer domain's VC2 receiver, whose values arrive at connect: until then
+// `peer_layout`'s VC2 receiver stands in, if it has one.
+PeerReceiversBySenderVc resolve_peer_receivers(
     const RouterChannelLayout& peer_layout,
-    const FabricStaticSizedChannelsAllocator& local_allocator,
-    size_t num_kernel_receiver_channels);
+    const std::array<size_t, builder_config::MAX_NUM_VCS>& sender_channels_per_vc,
+    bool inter_domain);
+
+// The same as named CT args: an entry per receiver (REMOTE_ALLOC_ENTRY_<e>_BASE/_SLOTS), and each VC's entry
+// (REMOTE_RECEIVER_VC_<v>_ALLOC_ENTRY).
+void emit_peer_receiver_allocations_ct_args(
+    std::unordered_map<std::string, uint32_t>& named_args, const PeerReceiversBySenderVc& receivers);
 
 // Implementation of virtual print method
 inline void FabricStaticSizedChannelsAllocator::print(std::ostream& os) const {
