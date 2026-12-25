@@ -291,12 +291,14 @@ inline void _llk_packer_set_math_semaphore_()
  * @tparam PACK_SEL: Packer to configure, values = <p_pacr::PACK0/PACK1>
  * @tparam DST: Destination register buffering mode, values = <DstSync::SyncHalf/DstSync::SyncFull>
  * @tparam EN_32BIT_DEST: True if the math destination register is set to 32-bit mode, values = <true/false>
+ * @tparam UPDATE_PACKER_DEST_REGS: In SyncHalf, whether to rewrite the packer SRC_ADDR_OFFSET for the new bank (default true). Pass false only
+ *         for packs that ignore it (32x32 PACR_UNTILIZE), and restore it with @ref _set_packer_dest_registers_ once afterward.
  * @note Call @ref _llk_tile_regs_return_ first if this section is on loan.
  * @note In SyncHalf only byte 1 of SRC_ADDR_OFFSET is rewritten (1 RMWCIB); this relies on
  *       @ref _llk_pack_dest_init_ having zeroed bytes 0 and 2.
  * @note Kept noinline to save TRISC2 .text space.
  */
-template <std::uint32_t PACK_SEL, DstSync DST, bool EN_32BIT_DEST>
+template <std::uint32_t PACK_SEL, DstSync DST, bool EN_32BIT_DEST, bool UPDATE_PACKER_DEST_REGS = true>
 NOINLINE void _llk_pack_dest_semaphore_section_done_()
 {
     TTI_STALLWAIT(p_stall::STALL_MATH, p_stall::NOTHING, p_stall::NOTHING, p_stall::PACK); // wait for pack to finish
@@ -318,7 +320,10 @@ NOINLINE void _llk_pack_dest_semaphore_section_done_()
     if constexpr (DST == DstSync::SyncHalf)
     {
         _update_dest_register_offset_<EN_32BIT_DEST>();
-        _set_packer_dest_registers_synchalf_byte1_<PACK_SEL>();
+        if constexpr (UPDATE_PACKER_DEST_REGS)
+        {
+            _set_packer_dest_registers_synchalf_byte1_<PACK_SEL>();
+        }
     }
 }
 
