@@ -163,9 +163,10 @@ void run_kernel(RUNTIME_PARAMETERS params)
         {
             for (std::uint32_t loop = 0; loop < LOOP_FACTOR * REPEAT_BLOCKS * dest_blocks; loop++)
             {
+                _llk_math_matmul_set_dest_base_();
                 for (std::uint32_t i = 0; i < KT_DIM; i++)
                 {
-                    _llk_math_matmul_block_(CT_DIM, rt_block);
+                    _llk_math_matmul_block_<false /*SET_DEST_BASE*/>(CT_DIM, rt_block);
                 }
             }
         }
@@ -175,9 +176,10 @@ void run_kernel(RUNTIME_PARAMETERS params)
             for (std::uint32_t loop = 0; loop < LOOP_FACTOR * REPEAT_BLOCKS * dest_blocks; loop++)
             {
                 _llk_math_wait_for_dest_available_();
+                _llk_math_matmul_set_dest_base_();
                 for (std::uint32_t i = 0; i < KT_DIM; i++)
                 {
-                    _llk_math_matmul_block_(CT_DIM, rt_block);
+                    _llk_math_matmul_block_<false /*SET_DEST_BASE*/>(CT_DIM, rt_block);
                 }
                 _llk_math_dest_section_done_<dest_sync, is_fp32_dest_acc_en>();
             }
