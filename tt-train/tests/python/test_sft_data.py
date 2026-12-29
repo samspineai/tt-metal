@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import sys
+import uuid
 from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
@@ -584,22 +585,49 @@ def test_cli_load_config_progress_and_cleanup_on_error(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.requires_device
-def test_the_command_line_runs_a_config(tmp_path, capsys):
+def test_the_command_line_runs_a_config(tmp_path, monkeypatch, release_metal_env, capsys):
+    """End-to-end CLI run covering --plugin, --preset, --max-steps, --output-dir, custom data, and PEFT checkpoints."""
+    from jobs_test_helpers import restore_registries, snapshot_registries
     from llama_safetensors_helpers import hf_llama
     from ttml.jobs.__main__ import main
 
+    release_metal_env()
     model_dir = tmp_path / "model"
     hf_llama(model_dir, tied=False)
     word_tokenizer().save_pretrained(model_dir)
     rows = [{"instruction": "add two numbers", "input": f"{i} 2", "output": "3"} for i in (1, 2, 3)] * 4
     train = _jsonl(tmp_path / "train.jsonl", rows)
+    preset_name = f"test/{uuid.uuid4().hex[:8]}"
+    preset = {
+        "preset": {"name": preset_name, "model": str(model_dir), "strategy": "sft", "method": "lora"},
+        "device": {"type": "p150", "mesh_shape": [1, 1]},
+        "limits": {
+            "general": {"max_sequence_length": 64},
+            "model": {"lora": {"max_rank": 4, "target_modules": ["q_proj"]}},
+        },
+        "components": {
+            "model": {"provider": "hf"},
+            "optimizer": {"type": "AdamW"},
+            "loss": {"type": "cross_entropy"},
+        },
+    }
+    preset_path = tmp_path / "preset.yaml"
+    preset_path.write_text(yaml.safe_dump(preset), encoding="utf-8")
+    plugin_name = f"bringup_{uuid.uuid4().hex[:8]}"
+    (tmp_path / f"{plugin_name}.py").write_text(
+        "from ttml.jobs import register_preset, register_trainable_model\n"
+        f"register_trainable_model({{'id': {str(model_dir)!r}}})\n"
+        f"register_preset({str(preset_path)!r})\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
     config = {
         "training_config": {
             "model_source": str(model_dir),
             "batch_size": 2,
             "max_steps": 3,
             "checkpoint_dir": str(tmp_path / "unused"),
-            "optimizer": {"type": "AdamW", "lr": 1.0e-4},
+            "optimizer": {"lr": 1.0e-4},
             "sft_config": {
                 "lora": {"r": 4, "alpha": 8, "target_modules": ["q_proj"]},
                 "data": {"provider": "custom", "options": {"train_path": str(train), "validation_path": str(train)}},
@@ -610,7 +638,29 @@ def test_the_command_line_runs_a_config(tmp_path, capsys):
     }
     path = tmp_path / "run.yaml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
-    assert main([str(path), "--max-steps", "2", "--output-dir", str(tmp_path / "out")]) == 0
+    saved = snapshot_registries()
+    try:
+        assert (
+            main(
+                [
+                    str(path),
+                    "--preset",
+                    preset_name,
+                    "--plugin",
+                    plugin_name,
+                    "--max-steps",
+                    "2",
+                    "--output-dir",
+                    str(tmp_path / "out"),
+                ]
+            )
+            == 0
+        )
+    finally:
+        release_metal_env()
+        restore_registries(saved)
+        sys.modules.pop(plugin_name, None)
+        sys.path_importer_cache.pop(str(tmp_path), None)
     out = capsys.readouterr().out
     assert "step 2/2" in out and "validation loss" in out
     assert not (tmp_path / "unused").exists(), "--output-dir must override checkpoint_dir"
