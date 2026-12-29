@@ -87,6 +87,14 @@ inline void math_unpack_to_dest_math_ready()
     sync::semaphore::post<MATH_DONE_SEM>();
 }
 
+// Math-blocking form of math_unpack_to_dest_math_ready for the topk_xl copy: the math RISC returns only after the
+// work issued before it (the -inf padding) and the MATH_DONE post have executed. The unpacker still takes MATH_DONE.
+inline void math_unpack_to_dest_math_ready_blocking()
+{
+    math_unpack_to_dest_math_ready();
+    sync::wait::thread_idle();
+}
+
 inline void math_unpack_to_dest_tile_ready()
 {
     // t6_semaphore_wait_on_zero<STALL_SYNC>(UNPACK_TO_DEST)
