@@ -150,7 +150,18 @@ def traced_block_device_times(mesh_device, trace_id, replays: int, ops: dict = B
         def one():
             ttnn.execute_trace(mesh_device, trace_id, cq_id=0, blocking=False)
 
+        if float(os.environ.get("MOE_DRAIN_S", "0")):  # CI-only: let the previous replay's records arrive first
+            import time
+
+            ttnn.synchronize_device(mesh_device)
+            time.sleep(float(os.environ["MOE_DRAIN_S"]))
         _, records = profile_realtime_program(mesh_device, one, collect_all=True)
+        if os.environ.get("MOE_DIAG"):  # CI-only: each record's place against its chip's head start
+            for cid in sorted({r["chip_id"] for r in records})[:2]:
+                rs = [r for r in records if r["chip_id"] == cid and r["runtime_id"]]
+                nm = lambda r: next((n for n, q in ops.items() if any(q in k for k in r["kernel_sources"])), "other")
+                h = min((r["start_timestamp"] for r in rs if nm(r) == "moe_head"), default=0)
+                print(f"MOE_DIAG chip {cid}: " + ", ".join(f"{nm(r)}#{r['runtime_id']} {(r['start_timestamp'] - h) / r['frequency'] / 1e3:.1f}..{(r['end_timestamp'] - h) / r['frequency'] / 1e3:.1f} us" for r in rs), flush=True)
         # Per-program merged max duration (same critical-path definition as op_device_times)
         by_prog = {}
         # Per-chip earliest moe_head start and latest moe_tail end for chip-local block span

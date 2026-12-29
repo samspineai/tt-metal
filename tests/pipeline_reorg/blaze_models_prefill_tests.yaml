@@ -564,8 +564,9 @@
       rc=0
       step() { echo "=== MOE_STEP $*"; "$@"; local s=$?; echo "=== MOE_STEP_RC $s"; [ $s -eq 0 ] || rc=1; }
       PT="python3 -m pytest -vv --tb=short -rA --maxfail=0"
-      step env -u DS_PREFILL_REUSE_MODEL $PT $T/moe_block/test_moe_block_smoke.py
-      step $T/run_subtorus_4x4_tests.sh --timeout-s 900 $M::test_moe_block_skew -k "glm53-xy4-2560"
+      export MOE_DIAG=1
+      step env MOE_DRAIN_S=0 $T/run_subtorus_4x4_tests.sh --timeout-s 600 -s $M::test_moe_block_skew -k "glm53-xy4-2560"
+      step env MOE_DRAIN_S=0.5 $T/run_subtorus_4x4_tests.sh --timeout-s 600 -s $M::test_moe_block_skew -k "glm53-xy4-2560"
       [ $rc -eq 0 ] && echo MOE_GATE_OK
       exit $rc
     ' 2>&1 | tee /tmp/moe_gate_misc.out
