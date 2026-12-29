@@ -234,10 +234,10 @@ the first rank reads from its stored values and later ranks position their media
    variables (`models/common/multimedia_store/config.py`) on the first rank's host. `PREFILL_MEDIA_STORE_BYTES` is
    the size of this host's store segment (default 1 GiB; 0 for pull mode, where the host holds nothing and reads
    every value from another host). It bounds how many values the host holds at once: a MiniMax-M3 value is at most
-   6.75 MiB, a GLM-5.4 value up to 94 MiB, a Kimi value up to 230 MiB, so the default holds four of the largest Kimi
-   images. Set the real size per deployment. Values read from another host also need a read buffer on top of the
-   segment: it grows to the distinct values one forward reads remotely (whole values, not only the rows it splices),
-   up to one value per image; with the default `rdma` protocol it is pinned and counts against `ulimit -l`. Copy
+   6.75 MiB, a Kimi value up to 230 MiB, so the default holds four of the largest Kimi images. Set the real size per
+   deployment. Values read from another host also need a read buffer on top of the segment: it grows to the distinct
+   values one forward reads remotely (whole values, not only the rows it splices), up to 230 MiB per Kimi image; with
+   the default `rdma` protocol it is pinned and counts against `ulimit -l`. Copy
    `models/demos/deepseek_v3_d_p/tt/runners/manifests/kimi_k3_1_media.json`.
 8. **Tests.** See [Testing](#testing).
 
