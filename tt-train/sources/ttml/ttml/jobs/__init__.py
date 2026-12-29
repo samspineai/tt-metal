@@ -24,6 +24,7 @@ and trainer-registration contract (#71316) are finalized.
 
 from ._block import Block, EmptyOptions
 from .callbacks import JobCallback
+from .checkpoint import CheckpointSettings
 from .config import RunSettings, read_config
 from .data import (
     DataSettings,
@@ -46,6 +47,7 @@ from .strategies.sft import LossContext, LossSettings, SFTSettings, register_los
 __all__ = [
     "Block",
     "BuiltModel",
+    "CheckpointSettings",
     "DataSettings",
     "DatasetProvider",
     "EmptyOptions",
