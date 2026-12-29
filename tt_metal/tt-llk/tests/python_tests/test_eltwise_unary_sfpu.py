@@ -2275,6 +2275,7 @@ _UNARY_VECTOR_MODES = {
     MathOperation.Exp: [VectorMode.RC, VectorMode.C, VectorMode.R],
     MathOperation.Gelu: [VectorMode.RC],
     MathOperation.GeluTanh: [VectorMode.RC],
+    MathOperation.Hardtanh: [VectorMode.RC],
     MathOperation.Log: [VectorMode.RC],
     MathOperation.Lrelu: [VectorMode.RC],
     MathOperation.Prelu: [VectorMode.RC],
