@@ -328,16 +328,75 @@ __attribute__((noinline)) bool is_packer_to_L1_conversion_supported(const DataFo
     return is_packer_to_L1_early_conversion_supported(in_reg, out_l1) || is_packer_to_L1_late_conversion_supported(in_reg, out_l1);
 }
 
-inline constexpr std::uint32_t normalize_pack_hw_src_format(const std::uint32_t masked_fmt)
+/*
+ * Bfp8_b pack source -> packer In_data_format.
+ *
+ * With a 16-bit Dest, the datums under a Bfp8_b pack source are BF16, and reading them as Float16_b gives the same
+ * packed output as Bfp8_b (the early-conversion stage is lossless for them) while packing faster. With a 32-bit Dest
+ * the early stage rounds the FP32 datums to In_data_format first: Bfp8_b rounds to E8M6, Float16_b to BF16, so
+ * the packed Bfp8_b output would change. There In_data_format stays Bfp8_b.
+ *
+ * The packer divides its byte strides by the In_data_format datum size, so every stride derived from a pack source
+ * must use the same choice. hw-configure and reconfig know is_fp32_dest_acc_en and record the choice in
+ * packer_reads_bfp8_b_as_float16_b; the stride helpers, called from inits and uninits that do not know the Dest
+ * width, read it back.
+ */
+inline std::uint32_t packer_reads_bfp8_b_as_float16_b = 0;
+
+// In_data_format for a masked pack source format, given whether Bfp8_b is read as Float16_b (0 or 1).
+inline constexpr std::uint32_t normalize_pack_hw_src_format(const std::uint32_t masked_fmt, const std::uint32_t bfp8_b_as_float16_b)
 {
-    const std::uint32_t mask = -static_cast<std::uint32_t>(masked_fmt == to_underlying(DataFormat::Bfp8_b));
-    return masked_fmt ^ (mask & (to_underlying(DataFormat::Bfp8_b) ^ to_underlying(DataFormat::Float16_b)));
+    static_assert(to_underlying(DataFormat::Bfp8_b) - to_underlying(DataFormat::Float16_b) == 1);
+    return masked_fmt - (static_cast<std::uint32_t>(masked_fmt == to_underlying(DataFormat::Bfp8_b)) & bfp8_b_as_float16_b);
 }
 
-// Packer DEST stride datum width in bytes, matching normalize_pack_hw_src_format() (Bfp8_b -> 2-byte BF16).
-inline constexpr std::uint32_t packer_src_datum_size_in_bytes(const std::uint32_t pack_src_format)
+// In_data_format for a masked pack source format under the current packer_reads_bfp8_b_as_float16_b.
+inline std::uint32_t normalize_pack_hw_src_format(const std::uint32_t masked_fmt)
 {
-    return 1u << ((0x06061606u >> ((pack_src_format & 0xfu) << 1)) & 0x3u);
+    return normalize_pack_hw_src_format(masked_fmt, packer_reads_bfp8_b_as_float16_b);
+}
+
+// Bfp8_b choice for a Dest width: read Bfp8_b as Float16_b only with a 16-bit Dest.
+template <bool is_fp32_dest_acc_en>
+inline constexpr std::uint32_t bfp8_b_as_float16_b_for = is_fp32_dest_acc_en ? 0u : 1u;
+
+// Records the Bfp8_b choice for later stride helpers; hw-configure and reconfig call it before programming strides.
+template <bool is_fp32_dest_acc_en>
+inline void record_pack_bfp8_b_choice()
+{
+    packer_reads_bfp8_b_as_float16_b = bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>;
+}
+
+// Datum size in bytes per In_data_format, indexed by the low 2 bits of the format code, one nibble each:
+// 0 (Float32/Tf32/Int32) -> 4, 1 (Float16/Float16_b/UInt16) -> 2, 2 (Bfp8/Bfp8_b) -> 1, 3 (Bfp4/Lf8/Int8/...) -> 1.
+inline constexpr std::uint32_t PACKER_DATUM_BYTES_NIBBLE_LUT = 0x1124u;
+
+// Packer DEST stride datum width in bytes for an In_data_format (from normalize_pack_hw_src_format).
+inline constexpr std::uint32_t packer_norm_src_datum_size_in_bytes(const std::uint32_t norm_src_format)
+{
+    return (PACKER_DATUM_BYTES_NIBBLE_LUT >> ((norm_src_format & 0x3u) << 2)) & 0xfu;
+}
+
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Float32)) == 4);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Tf32)) == 4);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Int32)) == 4);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Float16)) == 2);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Float16_b)) == 2);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::UInt16)) == 2);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Bfp8_b)) == 1);
+static_assert(packer_norm_src_datum_size_in_bytes(normalize_pack_hw_src_format(to_underlying(DataFormat::Bfp8_b), 1)) == 2);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Bfp8)) == 1);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Bfp4)) == 1);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Bfp4_b)) == 1);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Int8)) == 1);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::UInt8)) == 1);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Lf8)) == 1);
+static_assert(packer_norm_src_datum_size_in_bytes(to_underlying(DataFormat::Fp8_e4m3)) == 1);
+
+// Packer DEST stride datum width in bytes for a pack source format, under the current Bfp8_b choice.
+inline std::uint32_t packer_src_datum_size_in_bytes(const std::uint32_t pack_src_format)
+{
+    return packer_norm_src_datum_size_in_bytes(normalize_pack_hw_src_format(pack_src_format & 0xfu));
 }
 
 template <PackMode pack_mode = PackMode::Default>
@@ -431,11 +490,13 @@ inline void set_packer_config(
     // Get pointer to registers for current state ID
     volatile std::uint32_t tt_reg_ptr* cfg = get_cfg_pointer();
 
+    record_pack_bfp8_b_choice<is_fp32_dest_acc_en>();
     const std::uint32_t pack_output_src_format = masked_data_format(pack_src_format);
     const std::uint32_t pack_output_dst_format = masked_data_format(pack_dst_format);
     // Gasket converts Float16_b -> Float16 before the packer, so hardware in_data_format must be Float16 for Fp8 output.
-    const std::uint32_t pack_hw_src_format =
-        ((pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3)) ? to_underlying(DataFormat::Float16) : normalize_pack_hw_src_format(pack_output_src_format);
+    const std::uint32_t pack_hw_src_format = ((pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3))
+                                                 ? to_underlying(DataFormat::Float16)
+                                                 : normalize_pack_hw_src_format(pack_output_src_format, bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>);
 
     // Set packer config
     pack_config_u config;
@@ -527,12 +588,13 @@ __attribute__((noinline)) inline void reconfig_packer_data_format(
     const std::uint32_t tile_c_dim = tensor_shape.total_col_dim();
     const std::uint32_t num_faces  = tensor_shape.total_num_faces();
     LLK_ASSERT(num_faces == 1 || num_faces == 2 || num_faces == 4, "num_faces must be 1, 2, or 4");
-
+    record_pack_bfp8_b_choice<is_fp32_dest_acc_en>();
     const std::uint32_t pack_output_src_format = masked_data_format(pack_src_format);
     const std::uint32_t pack_output_dst_format = masked_data_format(pack_dst_format);
     // Gasket converts Float16_b -> Float16 before the packer, so hardware in_data_format must be Float16 for Fp8 output.
-    const std::uint32_t pack_hw_src_format =
-        ((pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3)) ? to_underlying(DataFormat::Float16) : normalize_pack_hw_src_format(pack_output_src_format);
+    const std::uint32_t pack_hw_src_format = ((pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3))
+                                                 ? to_underlying(DataFormat::Float16)
+                                                 : normalize_pack_hw_src_format(pack_output_src_format, bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>);
 
     LLK_ASSERT(
         is_packer_to_L1_conversion_supported(static_cast<DataFormat>(pack_output_src_format), static_cast<DataFormat>(pack_output_dst_format)),
@@ -650,6 +712,7 @@ inline void configure_pack(
     TTI_STALLWAIT(p_stall::STALL_PACK, p_stall::PACK);
     tensix_sync();
 
+    record_pack_bfp8_b_choice<is_fp32_dest_acc_en>();
     const std::uint32_t pack_output_src_format = masked_data_format(pack_src_format);
 
     set_packer_strides<pack_mode>(pack_src_format, tile_c_dim);
