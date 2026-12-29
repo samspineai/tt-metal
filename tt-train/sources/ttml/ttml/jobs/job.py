@@ -32,6 +32,7 @@ from ttml.trainers import TrainerCallback
 from .callbacks import JobCallback
 from .config import read_config
 from .data import DatasetProvider
+from .plugins import load_plugins
 from .strategies import get_strategy
 
 logger = logging.getLogger(__name__)
@@ -119,9 +120,10 @@ class TrainingJob:
             if self.config is not None:
                 self._cleanup(suppress_close_error=False)
             self._failed_frames.clear()
+            load_plugins()
             if not isinstance(config, Mapping):
                 raise ValueError(f"the config must be a mapping, got {config!r}")
-            parsed = read_config(config)
+            parsed = read_config(config, _load_plugins=False)
             self.config = parsed
             self._build(parsed)
         except BaseException as exception:
