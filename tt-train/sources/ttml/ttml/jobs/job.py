@@ -139,6 +139,10 @@ class TrainingJob:
         self.tokenizer = getattr(prepared.model_provider, "tokenizer", None)
         self.total_steps = prepared.total_steps
 
+        # Clear prior checkpoints only after all pre-device checks passed and before opening hardware.
+        if prepared.checkpoints is not None and prepared.checkpoints.settings.fresh:
+            prepared.checkpoints.clear_for_fresh()
+
         # Open the device mesh, ensure gradients are enabled, then build the model and trainer.
         prepared.mesh.open()
         self._mesh = prepared.mesh
