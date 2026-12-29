@@ -40,7 +40,6 @@ namespace adc  = hal::counters::adc;
 
 using ckernel::packer::bfp8_b_as_float16_b_for;
 using ckernel::packer::normalize_pack_hw_src_format;
-using ckernel::packer::packer_norm_src_datum_size_in_bytes;
 using ckernel::packer::packer_src_datum_size_in_bytes;
 using ckernel::packer::record_pack_bfp8_b_choice;
 
@@ -84,8 +83,9 @@ inline void packer_addr_counter_init()
     adc::set<adc::AddrCounter {.channel0 = {.x = 0, .y = 0, .z = 0, .w = 0}, .channel1 = {.y = 0, .z = 0, .w = 0}}.for_clients<adc::Client::Packers>()>();
 }
 
+// Program the packer strides for an In_data_format datum size in bytes.
 template <PackMode pack_mode = PackMode::Default>
-inline void set_packer_strides_from_norm(const std::uint32_t norm_src_format, const std::uint32_t tile_c_dim)
+inline void set_packer_strides_from_datum_size(const std::uint32_t x_stride, const std::uint32_t tile_c_dim)
 {
     constexpr auto Ch0 = cfg::Packer[0].AddrCtrl[cfg::PackerReg::Reg0];
     constexpr auto Ch1 = cfg::Packer[0].AddrCtrl[cfg::PackerReg::Reg1];
@@ -102,9 +102,6 @@ inline void set_packer_strides_from_norm(const std::uint32_t norm_src_format, co
     static_assert(Ch0WstrideHiByte.shamt(cfg::Sec::S0) == Ch0.Wstride.shamt(cfg::Sec::S0) + 8);
     static_assert(FACE_C_DIM == 16 && FACE_R_DIM == 16 && TILE_NUM_FACES == 4, "single-byte stride slices assume 16x16 faces and 4 faces/tile");
 
-    // datum_size_in_bytes() as a nibble lookup on the In_data_format: avoids cold-branch GCC cloning and
-    // 32-bit LUT materialization. Byte strides must use the In_data_format datum size (see normalize_pack_hw_src_format).
-    const std::uint32_t x_stride    = packer_norm_src_datum_size_in_bytes(norm_src_format);
     const std::uint32_t y_stride_lo = x_stride << 4;
 
     // Untilize mode has 2 packer interfaces active, so z counter needs to jump by 2
@@ -125,10 +122,33 @@ inline void set_packer_strides_from_norm(const std::uint32_t norm_src_format, co
     cfg::write<cfg::Access::TensixCfgUnit, Ch0WstrideHiByte, cfg::Sec::S0>(w_stride_hi);
 }
 
+// Strides for a pack source format under the recorded Bfp8_b choice (see packer_src_datum_size_in_bytes): a
+// compile-time format other than Bfp8_b keeps the stride RMWCIBs immediate instructions.
 template <PackMode pack_mode = PackMode::Default>
 inline void set_packer_strides(const std::uint32_t pack_src_format, const std::uint32_t tile_c_dim)
 {
-    set_packer_strides_from_norm<pack_mode>(normalize_pack_hw_src_format(masked_data_format(pack_src_format)), tile_c_dim);
+    const std::uint32_t masked_fmt = masked_data_format(pack_src_format);
+    if (__builtin_constant_p(masked_fmt) && masked_fmt == to_underlying(DataFormat::Bfp8_b))
+    {
+        // Compile-time Bfp8_b: branch between two immediate stride sequences instead of assembling them at runtime.
+        if (ckernel::packer::packer_reads_bfp8_b_as_float16_b() != 0)
+        {
+            set_packer_strides_from_datum_size<pack_mode>(2, tile_c_dim);
+        }
+        else
+        {
+            set_packer_strides_from_datum_size<pack_mode>(1, tile_c_dim);
+        }
+        return;
+    }
+    set_packer_strides_from_datum_size<pack_mode>(packer_src_datum_size_in_bytes(pack_src_format), tile_c_dim);
+}
+
+// Strides for a pack source format whose Dest width is known at compile time (hw-configure and reconfig).
+template <bool is_fp32_dest_acc_en, PackMode pack_mode = PackMode::Default>
+inline void set_packer_strides_for(const std::uint32_t masked_src_format, const std::uint32_t tile_c_dim)
+{
+    set_packer_strides_from_datum_size<pack_mode>(ckernel::packer::packer_src_datum_size_in_bytes_for<is_fp32_dest_acc_en>(masked_src_format), tile_c_dim);
 }
 
 // Compile-time form of reconfigure_packer_l1_acc(pack_l1_acc); the only caller passes 0.
@@ -233,13 +253,14 @@ inline void set_packer_config(
     LLK_ASSERT(num_faces == 1 || num_faces == 2 || num_faces == 4, "num_faces must be 1, 2, or 4");
     constexpr auto R1 = cfg::Thcon[cfg::Reg1];
 
-    record_pack_bfp8_b_choice<is_fp32_dest_acc_en>();
     const std::uint32_t pack_output_src_format = masked_data_format(pack_src_format);
-    const std::uint32_t pack_norm_src_format   = normalize_pack_hw_src_format(pack_output_src_format, bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>);
     const std::uint32_t pack_output_dst_format = masked_data_format(pack_dst_format);
     // Gasket converts Float16_b -> Float16 before the packer, so hardware in_data_format must be Float16 for Fp8 output.
-    const std::uint32_t pack_hw_src_format =
-        ((pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3)) ? to_underlying(DataFormat::Float16) : pack_norm_src_format;
+    // Normalize the Dstacc select (shared with the Dstacc write) instead of selecting on the normalized format, so
+    // GCC computes the Fp8_e4m3 select once; Float16 is never Bfp8_b, so the result is the same.
+    const std::uint32_t pack_hw_src_format = normalize_pack_hw_src_format(
+        ((pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3)) ? to_underlying(DataFormat::Float16) : pack_output_src_format,
+        bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>);
 
     // Packer config words 0 and 2 (word 1 is L1_Dest_addr, set up on every pack)
     const std::uint32_t exp_section_size =
@@ -316,9 +337,8 @@ inline void configure_pack(
     record_pack_bfp8_b_choice<is_fp32_dest_acc_en>();
     const std::uint32_t pack_output_src_format = masked_data_format(pack_src_format);
     const std::uint32_t pack_output_dst_format = masked_data_format(pack_dst_format);
-    const std::uint32_t pack_norm_src_format   = normalize_pack_hw_src_format(pack_output_src_format, bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>);
 
-    set_packer_strides_from_norm<pack_mode>(pack_norm_src_format, tile_c_dim);
+    set_packer_strides_for<is_fp32_dest_acc_en, pack_mode>(pack_output_src_format, tile_c_dim);
 
     // NOTE: the packer X (datum) counter (SETADCXX PAC) is intentionally NOT programmed here. It is
     // owned by _llk_pack_init_, which runs after hw-configure and sets its own value per the
@@ -408,8 +428,10 @@ inline __attribute__((noinline)) bool is_pack_reads_per_xy_plane(const std::uint
     return cfg::read<cfg::Access::MMIO, cfg::PackCounters::pack_reads_per_xy_plane, cfg::Sec::S0>() == expected;
 }
 
+// Body of reconfig_packer_data_format, inlined into callers whose formats are compile-time constants (such as the
+// fast-tilize uninit) so the format logic folds away instead of depending on GCC cloning the out-of-line copy.
 template <bool is_fp32_dest_acc_en>
-__attribute__((noinline)) inline void reconfig_packer_data_format(
+[[gnu::always_inline]] inline void reconfig_packer_data_format_inline(
     const std::uint32_t pack_src_format,
     const std::uint32_t pack_dst_format,
     const std::uint32_t tile_size,
@@ -420,14 +442,14 @@ __attribute__((noinline)) inline void reconfig_packer_data_format(
     LLK_ASSERT(num_faces == 1 || num_faces == 2 || num_faces == 4, "num_faces must be 1, 2, or 4");
     constexpr auto R1 = cfg::Thcon[cfg::Reg1];
 
-    record_pack_bfp8_b_choice<is_fp32_dest_acc_en>();
     const std::uint32_t pack_output_src_format = masked_data_format(pack_src_format);
-    const std::uint32_t pack_norm_src_format   = normalize_pack_hw_src_format(pack_output_src_format, bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>);
     const std::uint32_t pack_output_dst_format = masked_data_format(pack_dst_format);
-    const bool is_fp8_e4m3                     = (pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3);
     // Gasket converts Float16_b -> Float16 before the packer, so hardware in_data_format must be Float16 for Fp8 output.
-    const std::uint32_t pack_hw_src_format = is_fp8_e4m3 ? to_underlying(DataFormat::Float16) : pack_norm_src_format;
-    const std::uint32_t dstacc_src_format  = is_fp8_e4m3 ? to_underlying(DataFormat::Float16) : pack_output_src_format;
+    // Normalize the Dstacc select (shared with the Dstacc write) instead of selecting on the normalized format, so
+    // GCC computes the Fp8_e4m3 select once; Float16 is never Bfp8_b, so the result is the same.
+    const std::uint32_t pack_hw_src_format = normalize_pack_hw_src_format(
+        ((pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3)) ? to_underlying(DataFormat::Float16) : pack_output_src_format,
+        bfp8_b_as_float16_b_for<is_fp32_dest_acc_en>);
 
     LLK_ASSERT(
         is_packer_to_L1_conversion_supported(static_cast<DataFormat>(pack_output_src_format), static_cast<DataFormat>(pack_output_dst_format)),
@@ -455,8 +477,8 @@ __attribute__((noinline)) inline void reconfig_packer_data_format(
     const bool read_int8     = !(is_fp32_dest_acc_en || is_32b_format) && is_int8_format;
     const bool read_unsigned = pack_dst_format == to_underlying(DataFormat::UInt8);
     // Round to 10 bit mantissa from fp32 dest
-    const bool round_10b_mant =
-        (is_fp32_dest_acc_en && (pack_src_format == to_underlying(DataFormat::Float16))) || (!IS_A_FORMAT(pack_src_format) && is_fp8_e4m3);
+    const bool round_10b_mant = (is_fp32_dest_acc_en && (pack_src_format == to_underlying(DataFormat::Float16))) ||
+                                (!IS_A_FORMAT(pack_src_format) && (pack_dst_format & 0x1F) == to_underlying(DataFormat::Fp8_e4m3));
 
     // Read_int8 is what makes an Int8/UInt8 pack read 16-bit Dest datums as 8-bit integers, so a
     // reconfig onto or away from Int8/UInt8 must write it like the full configure does: the RMW
@@ -477,21 +499,35 @@ __attribute__((noinline)) inline void reconfig_packer_data_format(
             hal::gpr<p_gpr::ZERO>());
     }
 
+    const bool is_fp8_e4m3 = (pack_dst_format & 0x1F) == static_cast<DataFormatType>(DataFormat::Fp8_e4m3);
     cfg::write<cfg::Access::TensixCfgUnit, R1.Pac_LF8_4b_exp, cfg::Sec::S0>(is_fp8_e4m3 ? 1 : 0);
 
     hal::scalar::set_low(hal::gpr<p_gpr_pack::TILE_HEADER>(), LOWER_HALFWORD(tile_size));
 
     reconfigure_exp_threshold<is_fp32_dest_acc_en>(pack_output_dst_format);
 
-    cfg::write<cfg::Access::TensixCfgUnit, cfg::AluFormatSpecReg2::Dstacc, cfg::Sec::S0>(dstacc_src_format);
+    cfg::write<cfg::Access::TensixCfgUnit, cfg::AluFormatSpecReg2::Dstacc, cfg::Sec::S0>(
+        is_fp8_e4m3 ? to_underlying(DataFormat::Float16) : pack_output_src_format);
 
     // Set packer strides
-    set_packer_strides_from_norm<PackMode::Default>(pack_norm_src_format, tile_c_dim);
+    set_packer_strides_for<is_fp32_dest_acc_en, PackMode::Default>(pack_output_src_format, tile_c_dim);
 
     // Program the packer X (datum) counter. _llk_pack_init_ owns this counter ("inits own SETADCXX"),
     // but reconfig also programs it here: a reconfig is not always followed by an init, and on Blackhole
     // the value is a mode-independent constant (single row, FACE_C_DIM - 1), so it is safe to set here.
     adc::set<adc::AddrCounter {.channel0 = {.x = 0}, .channel1 = {.x = FACE_C_DIM - 1}}.for_clients<adc::Client::Packers>()>();
+}
+
+template <bool is_fp32_dest_acc_en>
+__attribute__((noinline)) inline void reconfig_packer_data_format(
+    const std::uint32_t pack_src_format,
+    const std::uint32_t pack_dst_format,
+    const std::uint32_t tile_size,
+    const std::uint32_t tile_c_dim,
+    const std::uint32_t num_faces,
+    const bool partial_face)
+{
+    reconfig_packer_data_format_inline<is_fp32_dest_acc_en>(pack_src_format, pack_dst_format, tile_size, tile_c_dim, num_faces, partial_face);
 }
 
 inline std::uint8_t get_packer_dest_offset_index()
@@ -542,7 +578,7 @@ inline void program_packer_destination(const std::uint32_t addr)
     // sampled at PACR start -- before the next call's WRCFG reprograms it, and the Last=1 PACR that ends each
     // pack MOP drains the packer and forces the next pack to re-sample L1_Dest_addr. The STALLWAIT below is
     // only the GPR-producer fence: it ensures the SETDMAREG write to OUTPUT_ADDR retires before WRCFG reads it.
-    // The address halves are computed once: bit 31 is set in the high half for the WRCFG.
+    // The address halves are computed once: bit 31 is set in the high half for the WRCFG, then cleared again.
     constexpr auto output_addr  = hal::gpr<p_gpr_pack::OUTPUT_ADDR>();
     const std::uint32_t addr_hi = UPPER_HALFWORD(addr);
     hal::scalar::set_low(output_addr, LOWER_HALFWORD(addr));
@@ -552,9 +588,8 @@ inline void program_packer_destination(const std::uint32_t addr)
     cfg::write<cfg::Access::TensixCfgUnit, cfg::Thcon[cfg::Reg1].L1_Dest_addr, cfg::Sec::S0, cfg::GprTransferSize::Bits32, cfg::WrcfgCompletion::Deferred>(
         output_addr);
 
-    // Clear bit 31 in OUTPUT_ADDR high half; also serves as the first delay slot after deferred WRCFG.
     hal::scalar::set_high(output_addr, addr_hi);
-    hal::nop::scalar();
+    hal::nop::scalar(); // One NOP should be enough for WRCFG due to SETDMAREG above.
 }
 
 } // namespace hal_lib

@@ -342,7 +342,9 @@ template <
     bool acc_to_dest                             = false,
     EltwiseBinaryReuseDestType binary_reuse_dest = EltwiseBinaryReuseDestType::NONE,
     bool unpack_to_dest                          = false>
-inline void _llk_unpack_A_init_(
+// Always inlined: the full-tile unpack-to-dest branch makes the body large enough that GCC would otherwise emit
+// an out-of-line constprop clone and pay a call plus lost constant folding in every init.
+[[gnu::always_inline]] inline void _llk_unpack_A_init_(
     const std::uint32_t transpose_of_faces          = 0,
     const std::uint32_t within_face_16x16_transpose = 0,
     const ckernel::TensorShape tensor_shape         = ckernel::DEFAULT_TENSOR_SHAPE,

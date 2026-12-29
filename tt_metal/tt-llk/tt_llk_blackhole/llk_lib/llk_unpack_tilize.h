@@ -91,9 +91,9 @@ inline void add_scratch_to_active_base_address()
     }
 }
 
-// Out-of-line entry into the unpack-to-dest bracket so GCC does not hoist its 4 RMWCIB
-// instruction constants into the prologue of non-unpack-to-dest tilize loops.
-[[gnu::noinline]] inline void enter_unpack_to_dest(const std::uint32_t context_id)
+// Entry into the unpack-to-dest bracket. Kept inline: an out-of-line call adds a fixed cost to every
+// unpack-to-dest tile, which outweighs the loop-prologue constants GCC hoists for the other tilize paths.
+inline void enter_unpack_to_dest(const std::uint32_t context_id)
 {
     hal_lib::set_unpack_to_dest_write_addr(context_id);
     hal_lib::wait_for_dest_available();

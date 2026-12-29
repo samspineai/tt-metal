@@ -249,24 +249,13 @@ inline void _llk_pack_fast_untilize_program_output_row_stride_(const std::uint32
     hal::nop::thread(); // WRCFG needs a one-instruction bubble before a consuming PACR
 }
 
-template <std::uint32_t block_ct_dim, std::uint32_t full_ct_dim>
-inline void _llk_pack_fast_untilize_init_(const std::uint32_t pack_src_format, const std::uint32_t pack_dst_format)
+// Strides for the fast-untilize row/block/phase advance scheme, for an In_data_format datum size in bytes.
+[[gnu::always_inline]] inline void _llk_pack_fast_untilize_program_strides_(const std::uint32_t bytes_per_datum)
 {
     namespace cfg                = hal::cfg;
     namespace sync               = hal::sync;
-    namespace adc                = hal::counters::adc;
     namespace fast_untilize_pack = hal_lib::fast_untilize_pack;
 
-    static_assert(block_ct_dim >= 2 && block_ct_dim <= FAST_UNTILIZE_MAX_UNIT_DIM, "BH fast untilize supports block_ct_dim 2, 3, or 4");
-
-    hal::scalar::set_low<0x000>(hal::gpr<p_gpr_pack::DEST_OFFSET_LO + 0>());
-    hal::scalar::set_low<DEST_REGISTER_HALF_SIZE>(hal::gpr<p_gpr_pack::DEST_OFFSET_HI + 0>());
-    hal_lib::select_packer_dest_registers<FAST_UNTILIZE_INTERNAL_DST_SYNC_MODE>();
-
-    adc::set<adc::AddrCounter {.channel0 = {.x = 0}, .channel1 = {.x = FACE_C_DIM - 1}}.for_clients<adc::Client::Packers>()>();
-
-    // Strides for our row/block/phase advance scheme.
-    const std::uint32_t bytes_per_datum = ckernel::packer::packer_src_datum_size_in_bytes(pack_src_format);
     // y_stride: 1 face-row of 16 datums per y+=1
     const std::uint32_t y_stride = FACE_C_DIM * bytes_per_datum;
     // z_stride: one block of four face-tile-groups per z+=1.
@@ -287,6 +276,42 @@ inline void _llk_pack_fast_untilize_init_(const std::uint32_t pack_src_format, c
         hal::gpr<p_gpr_pack::TMP0>());
     cfg::write<cfg::Access::TensixCfgUnit, fast_untilize_pack::Ch0.Zstride, cfg::Sec::S0, cfg::GprTransferSize::Bits32, cfg::WrcfgCompletion::Deferred>(
         hal::gpr<p_gpr_pack::TMP1>());
+}
+
+template <std::uint32_t block_ct_dim, std::uint32_t full_ct_dim>
+inline void _llk_pack_fast_untilize_init_(const std::uint32_t pack_src_format, const std::uint32_t pack_dst_format)
+{
+    namespace cfg                = hal::cfg;
+    namespace sync               = hal::sync;
+    namespace adc                = hal::counters::adc;
+    namespace fast_untilize_pack = hal_lib::fast_untilize_pack;
+
+    static_assert(block_ct_dim >= 2 && block_ct_dim <= FAST_UNTILIZE_MAX_UNIT_DIM, "BH fast untilize supports block_ct_dim 2, 3, or 4");
+
+    hal::scalar::set_low<0x000>(hal::gpr<p_gpr_pack::DEST_OFFSET_LO + 0>());
+    hal::scalar::set_low<DEST_REGISTER_HALF_SIZE>(hal::gpr<p_gpr_pack::DEST_OFFSET_HI + 0>());
+    hal_lib::select_packer_dest_registers<FAST_UNTILIZE_INTERNAL_DST_SYNC_MODE>();
+
+    adc::set<adc::AddrCounter {.channel0 = {.x = 0}, .channel1 = {.x = FACE_C_DIM - 1}}.for_clients<adc::Client::Packers>()>();
+
+    // Strides for our row/block/phase advance scheme. A compile-time Bfp8_b source branches between two immediate
+    // stride sequences instead of assembling them from the recorded Bfp8_b choice at runtime.
+    const std::uint32_t masked_src_format = pack_src_format & 0xfu;
+    if (__builtin_constant_p(masked_src_format) && masked_src_format == to_underlying(DataFormat::Bfp8_b))
+    {
+        if (ckernel::packer::packer_reads_bfp8_b_as_float16_b() != 0)
+        {
+            _llk_pack_fast_untilize_program_strides_(2);
+        }
+        else
+        {
+            _llk_pack_fast_untilize_program_strides_(1);
+        }
+    }
+    else
+    {
+        _llk_pack_fast_untilize_program_strides_(ckernel::packer::packer_src_datum_size_in_bytes(pack_src_format));
+    }
 
     constexpr bool is_strided_row = full_ct_dim > block_ct_dim;
     _llk_pack_fast_untilize_configure_addrmod_<is_strided_row>();
