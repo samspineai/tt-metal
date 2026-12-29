@@ -975,12 +975,10 @@ inline void wait_for_dest_available()
     t6_semaphore_wait_on_max<p_stall::STALL_UNPACK>(semaphore::UNPACK_TO_DEST);
 }
 
-// Restore srcA channel-1 Z-stride to the canonical baseline derived from unpack_dst_format.
-// This pairs with set_dst_write_addr to bracket the unpack-to-dest section: rather than
-// snapshotting the prior register value into a GPR, we recompute the canonical baseline so the
-// restore is deterministic and order-independent.
+// Close the unpack-to-dest section opened by set_unpack_to_dest_write_addr: signal math that the tile is in Dest,
+// then point the context back at SrcA and re-enable the SrcA address bit swizzle.
 // Callers release UNPACK_SYNC after this returns, so configure_unpack_AB doesn't race these config writes.
-inline void unpack_to_dest_tile_done(std::uint32_t &context_id, [[maybe_unused]] const std::uint32_t unpack_dst_format)
+inline void unpack_to_dest_tile_done(std::uint32_t &context_id)
 {
     t6_semaphore_post<p_stall::UNPACK0>(semaphore::UNPACK_TO_DEST);
     // Restore config context
@@ -1000,9 +998,15 @@ inline void unpack_to_dest_tile_done(std::uint32_t &context_id, [[maybe_unused]]
     // bank pointers
 }
 
-inline void set_dst_write_addr(const std::uint32_t &context_id, [[maybe_unused]] const std::uint32_t &unpack_dst_format)
+// Open an unpack-to-dest section: point the context at the Dest address math published in its mailbox and
+// disable the SrcA address bit swizzle.
+inline void set_unpack_to_dest_write_addr(const std::uint32_t &context_id)
 {
     std::uint32_t dst_byte_addr = 16 * (4 + mailbox_read(ThreadId::MathThreadId)); // Apply fixed offset of 4*16 to dest address
+    // Math writes the mailbox without waiting for MATH_DONE, so an earlier SrcA UNPACR of this thread can still be
+    // waiting for a bank here. Hold the swizzle and context writes until Unpacker 0 is idle (full block mask: B7 alone
+    // does not hold SETC16 while a Scalar Unit instruction runs).
+    TTI_STALLWAIT(p_stall::STALL_THREAD, p_stall::UNPACK0);
     TTI_SETC16(SRCA_SET_Base_ADDR32, 0x0);                                         // Disable address bit swizzle
     if (context_id == 0)
     {

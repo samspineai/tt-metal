@@ -395,7 +395,9 @@ inline void _llk_unpack_A_init_(
         }
         else if (BType == BroadcastType::NONE && !transpose_of_faces && face_r_dim == FACE_R_DIM)
         {
-            TT_SETADCXX(p_setadc::UNP_A, num_faces * FACE_R_DIM * FACE_C_DIM - 1, 0x0);
+            // One UNPACR covers all faces: X end is the last datum of the tile (up to 1023, within the X counter).
+            LLK_ASSERT(num_faces == 1 || num_faces == 2 || num_faces == 4, "num_faces must be 1, 2, or 4");
+            TT_SETADCXX(p_setadc::UNP_A, num_faces * FACE_R_DIM * FACE_C_DIM - 1 /*x_end*/, 0x0 /*x_start*/);
         }
         else
         {
@@ -492,7 +494,7 @@ inline void _llk_unpack_A_(const std::uint32_t address, const std::uint32_t unpa
     {
         if (is_32bit_input(unpack_src_format, unpack_dst_format))
         {
-            hal_lib::set_dst_write_addr(unp_cfg_context, unpack_dst_format);
+            hal_lib::set_unpack_to_dest_write_addr(unp_cfg_context);
             hal_lib::wait_for_dest_available();
         }
     }
@@ -517,7 +519,7 @@ inline void _llk_unpack_A_(const std::uint32_t address, const std::uint32_t unpa
     {
         if (is_32bit_input(unpack_src_format, unpack_dst_format))
         {
-            hal_lib::unpack_to_dest_tile_done(unp_cfg_context, unpack_dst_format);
+            hal_lib::unpack_to_dest_tile_done(unp_cfg_context);
         }
     }
 

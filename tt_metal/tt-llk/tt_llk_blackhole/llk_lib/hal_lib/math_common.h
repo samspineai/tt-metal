@@ -91,7 +91,7 @@ inline void math_unpack_to_dest_tile_ready()
 {
     // t6_semaphore_wait_on_zero<STALL_SYNC>(UNPACK_TO_DEST)
     sync::wait::semaphore<sync::StallTarget::Sync, sync::SemaphoreCondition::WhileZero, UNPACK_TO_DEST_SEM>();
-    // t6_semaphore_get<MATH | WAIT_SFPU>(UNPACK_TO_DEST)
+    // t6_semaphore_get<>(UNPACK_TO_DEST): a plain get, no stall
     sync::semaphore::get<UNPACK_TO_DEST_SEM>();
 }
 
