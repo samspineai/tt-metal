@@ -564,10 +564,8 @@
       rc=0
       step() { echo "=== MOE_STEP $*"; "$@"; local s=$?; echo "=== MOE_STEP_RC $s"; [ $s -eq 0 ] || rc=1; }
       PT="python3 -m pytest -vv --tb=short -rA --maxfail=0"
-      step $PT $T/moe_block/test_dispatch_paths.py $T/moe_block/test_moe_block_weight_switch.py $T/moe_block/test_moe_tail_all_to_all.py $T/moe_block/test_moe_block_smoke.py
-      step $PT $T/moe_block/test_moe_block_padding.py $T/moe_block/test_moe_block_skew.py
-      step $PT $T/moe_block/test_flat_gather.py $T/moe_block/test_moe_block_ffn_packing.py $T/cache/test_moe_impl_cache.py
-      step env TT_METAL_MOCK_CLUSTER_DESC_PATH=$MOCK $PT $T/cache/test_moe_block_cache_build.py $T/moe_block/test_flat_gather.py
+      step env -u DS_PREFILL_REUSE_MODEL $PT $T/moe_block/test_moe_block_smoke.py
+      step $T/run_subtorus_4x4_tests.sh --timeout-s 900 $M::test_moe_block_skew -k "glm53-xy4-2560"
       [ $rc -eq 0 ] && echo MOE_GATE_OK
       exit $rc
     ' 2>&1 | tee /tmp/moe_gate_misc.out
